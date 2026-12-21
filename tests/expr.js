@@ -1,0 +1,11 @@
+const w = require('../customer-finder-workflow.json');
+const get = n => w.nodes.find(x => x.name === n).parameters;
+const ev = (s, $json) => { const m = s.match(/^=\{\{([\s\S]*)\}\}$/); return new Function('$json', '$', 'return (' + m[1] + ')')($json, () => ({ first: () => ({ json: { source: 'website-form', requestId: '42', minScore: 60, errors: [] } }) })); };
+const leads = [{ full_name: 'Dana Reyes', title: 'Director', company: 'NorthBank', score: 100, grade: 'A', email: 'd@n.com', reasons: 'title fits ICP', qualified: true }];
+console.log(ev(get('Slack Alert').text, { leads }));
+console.log(ev(get('Email Digest').message, { leads }).slice(0, 200));
+console.log(ev(get('Respond 200 Results').responseBody, { requestId: '42', mode: 'inbound', summary: {}, leads }));
+console.log(ev(get('Respond 400 Bad Request').responseBody, { errors: ['x'], requestId: '42' }));
+console.log(ev(get('Respond 502 Upstream Error').responseBody, {}));
+const h = ev(get('Email Digest').message, { leads: [{ full_name: '<script>x</script>', title: "O'Neil & Co", score: 70, grade: 'B' }] });
+if (h.includes('<script>') || !h.includes('&lt;script&gt;') || !h.includes('O&#39;Neil &amp; Co')) { console.log('FAIL escaping'); process.exit(1); } else console.log('PASS escaping');

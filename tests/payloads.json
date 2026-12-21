@@ -1,0 +1,10 @@
+{
+  "inbound": {"source": "website-form", "campaign": "q1-fintech", "minScore": 60, "leads": [
+    {"first_name": "Dana", "last_name": "Reyes", "email": "dana.reyes@northbank.com", "title": "Director of Performance Engineering", "company": "NorthBank", "industry": "Banking", "employees": 4200, "country": "United States", "linkedin_url": "https://linkedin.com/in/danareyes"},
+    {"name": "Sam Patel", "email": "sam@shopwave.io", "title": "VP Engineering", "company": "ShopWave", "industry": "E-commerce", "employees": "350", "country": "Canada"},
+    {"name": "Chris Lee", "email": "chrislee88@gmail.com", "title": "Student", "company": "None"},
+    {"first_name": "Dana", "last_name": "Reyes", "email": "Dana.Reyes@northbank.com", "title": "Director of Performance Engineering", "company": "NorthBank"}
+  ]},
+  "search": {"source": "apollo", "minScore": 60, "search": {"titles": ["performance engineering manager", "director of quality assurance", "head of site reliability"], "personLocations": ["Florida, US"], "employeeRanges": ["201,1000", "1001,5000"], "perPage": 25}},
+  "invalid": {"leads": [{"title": "No contact info"}, {"email": "not-an-email"}]}
+}

@@ -1,0 +1,62 @@
+{
+  "name": "Customer Finder - Error Alerts",
+  "nodes": [
+    {
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {},
+      "id": "43e14194-273d-42cb-89fe-ab2b0815ea64"
+    },
+    {
+      "name": "Email Failure Alert",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "sendTo": "gwesson76@gmail.com",
+        "subject": "={{ `n8n failure: ${$json.workflow.name}` }}",
+        "emailType": "html",
+        "message": "={{ `<p><b>Workflow:</b> ${$json.workflow.name}</p><p><b>Failed node:</b> ${$json.execution.lastNodeExecuted || 'unknown'}</p><p><b>Error:</b> ${($json.execution.error && $json.execution.error.message) || 'n/a'}</p><p><a href=\"${$json.execution.url || ''}\">Open execution</a></p>` }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "1b5a3604-f5f7-4c1c-9dd8-e2ad7aa77fed"
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Email Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "active": false
+}

@@ -1,0 +1,625 @@
+{
+  "name": "Customer Finder - Lead Generation",
+  "nodes": [
+    {
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "57069564-57d2-40bc-8aa1-281812344d17",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "customer-finder",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Customer Finder Webhook Token"
+        }
+      },
+      "id": "3f5a0e0b-0dee-487d-a464-1a450f6a58fd"
+    },
+    {
+      "name": "Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Validate & Normalize \u2014 runs once for all items.\n// Accepts either { search: {...} } (find new prospects via Apollo)\n// or { leads: [...] } / { lead: {...} } (inbound leads from forms, CSV, CRM, etc.)\nconst req = $input.first().json;\nconst body = (req && typeof req.body === 'object' && req.body) || {};\nconst errors = [];\n\n// Default Ideal Customer Profile (ICP). Override per request with body.icp.\n// Defaults target buyers of performance / load-testing services.\nconst DEFAULT_ICP = {\n  titleKeywords: ['performance', 'qa', 'quality', 'test', 'sre', 'reliability', 'devops', 'platform', 'engineering', 'cto', 'technology'],\n  seniorityKeywords: ['chief', 'cto', 'vp', 'vice president', 'head', 'director', 'principal', 'lead', 'manager'],\n  industries: ['financial services', 'banking', 'fintech', 'insurance', 'e-commerce', 'retail', 'saas', 'software', 'healthcare', 'information technology'],\n  minEmployees: 50,\n  maxEmployees: 10000,\n  countries: ['united states', 'us', 'usa', 'canada'],\n  excludeDomains: [],\n  freeEmailDomains: ['gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'aol.com', 'icloud.com', 'proton.me', 'protonmail.com']\n};\n\nconst icpIn = (body.icp && typeof body.icp === 'object') ? body.icp : {};\nconst icp = { ...DEFAULT_ICP };\nfor (const k of Object.keys(DEFAULT_ICP)) {\n  if (icpIn[k] === undefined) continue;\n  if (Array.isArray(DEFAULT_ICP[k])) {\n    if (!Array.isArray(icpIn[k])) { errors.push(`icp.${k} must be an array`); continue; }\n    icp[k] = icpIn[k].map(v => String(v).toLowerCase().trim()).filter(Boolean);\n  } else {\n    const n = Number(icpIn[k]);\n    if (!Number.isFinite(n) || n < 0) { errors.push(`icp.${k} must be a non-negative number`); continue; }\n    icp[k] = n;\n  }\n}\n\nlet minScore = 60;\nif (body.minScore !== undefined) {\n  const n = Number(body.minScore);\n  if (!Number.isFinite(n) || n < 0 || n > 100) errors.push('minScore must be a number from 0 to 100');\n  else minScore = n;\n}\n\nlet mode = null;\nlet leads = [];\nlet search = null;\n\nif (body.search !== undefined) {\n  if (!body.search || typeof body.search !== 'object' || Array.isArray(body.search)) {\n    errors.push('\"search\" must be an object');\n  } else {\n    mode = 'search';\n    const s = body.search;\n    const arr = (v, fallback) => Array.isArray(v) ? v.map(String).filter(Boolean) : (typeof v === 'string' && v ? [v] : fallback);\n    const perPage = Math.min(100, Math.max(1, parseInt(s.perPage ?? s.per_page ?? 25, 10) || 25));\n    const page = Math.max(1, parseInt(s.page ?? 1, 10) || 1);\n    search = {\n      person_titles: arr(s.titles ?? s.person_titles, ['performance engineering', 'quality assurance', 'site reliability', 'vp engineering', 'director of engineering', 'cto']),\n      include_similar_titles: s.includeSimilarTitles !== false,\n      person_seniorities: arr(s.seniorities ?? s.person_seniorities, ['c_suite', 'vp', 'head', 'director', 'manager']),\n      organization_num_employees_ranges: arr(s.employeeRanges ?? s.organization_num_employees_ranges, [`${icp.minEmployees},${icp.maxEmployees}`]),\n      per_page: perPage,\n      page\n    };\n    const optional = {\n      person_locations: arr(s.personLocations ?? s.person_locations, null),\n      organization_locations: arr(s.companyLocations ?? s.organization_locations, null),\n      q_organization_domains_list: arr(s.domains ?? s.q_organization_domains_list, null),\n      organization_industries: arr(s.industries ?? s.organization_industries, null)\n    };\n    for (const [k, v] of Object.entries(optional)) if (v && v.length) search[k] = v;\n    if (typeof s.keywords === 'string' && s.keywords.trim()) search.q_keywords = s.keywords.trim();\n  }\n} else if (Array.isArray(body.leads) || (body.lead && typeof body.lead === 'object')) {\n  mode = 'inbound';\n  leads = Array.isArray(body.leads) ? body.leads : [body.lead];\n  if (leads.length === 0) errors.push('\"leads\" must contain at least one lead');\n  if (leads.length > 500) errors.push('Send at most 500 leads per request');\n  leads.slice(0, 500).forEach((l, i) => {\n    if (!l || typeof l !== 'object' || Array.isArray(l)) { errors.push(`leads[${i}] must be an object`); return; }\n    const hasName = l.first_name || l.firstName || l.name || l.full_name;\n    if (!l.email && !l.linkedin_url && !l.linkedin && !(hasName && (l.company || l.company_name))) {\n      errors.push(`leads[${i}] needs an email, a linkedin_url, or a name plus company`);\n    }\n    if (l.email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(String(l.email))) errors.push(`leads[${i}].email is not a valid email address`);\n  });\n} else {\n  errors.push('Provide either \"search\" (object) to find prospects, or \"leads\" (array) / \"lead\" (object) to qualify inbound leads');\n}\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors: errors.slice(0, 20),\n    mode,\n    requestId: String($execution.id),\n    receivedAt: new Date().toISOString(),\n    source: typeof body.source === 'string' ? body.source.slice(0, 100) : (mode === 'search' ? 'apollo' : 'webhook'),\n    campaign: typeof body.campaign === 'string' ? body.campaign.slice(0, 100) : '',\n    minScore,\n    icp,\n    search,\n    leads\n  }\n}];\n"
+      },
+      "id": "ec240a79-50b5-43e6-a328-5b511b2cf6f2"
+    },
+    {
+      "name": "Valid Request?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "89981465-2bb0-42a3-9e53-ad859bdfb20f",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a864f767-1156-4858-9086-1bcb617e53e1"
+    },
+    {
+      "name": "Respond 400 Bad Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 400,
+        "responseBody": "={{ JSON.stringify({ error: 'validation_error', message: 'The request body is invalid.', details: $json.errors, requestId: $json.requestId }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "d0ebefb0-ac4a-47a0-a83a-5b1a56317b80"
+    },
+    {
+      "name": "Search Mode?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b4706c7e-3f6a-4d47-8a1c-6898773a0395",
+              "leftValue": "={{ $json.mode }}",
+              "rightValue": "search",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "62041048-b41b-43ab-aa8e-ccbd636bb23d"
+    },
+    {
+      "name": "Apollo People Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/api/v1/mixed_people/api_search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Cache-Control",
+              "value": "no-cache"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.search) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ME",
+          "name": "Apollo API Key (x-api-key)"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "68712664-7992-4e48-a18a-58b1b8dbdd64"
+    },
+    {
+      "name": "Respond 502 Upstream Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        -60
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 502,
+        "responseBody": "={{ JSON.stringify({ error: 'upstream_error', message: 'The lead search provider did not respond successfully. Try again later.', requestId: $('Validate & Normalize').first().json.requestId }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "f9900349-5e2d-4f7b-8f4c-3039e6f62048"
+    },
+    {
+      "name": "Score & Qualify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "// Score & Qualify \u2014 runs once for all items.\n// Normalizes Apollo results or inbound leads into one schema, scores them\n// against the ICP, de-duplicates, and flags which ones qualify.\nconst ctx = $('Validate & Normalize').first().json;\nconst icp = ctx.icp;\nconst lc = v => (v === undefined || v === null) ? '' : String(v).toLowerCase().trim();\nconst str = v => (v === undefined || v === null) ? '' : String(v).trim();\nconst has = (list, text) => list.some(k => k && text.includes(k));\n\nfunction fromApollo(p) {\n  const org = p.organization || {};\n  return {\n    first_name: str(p.first_name),\n    last_name: str(p.last_name || p.last_name_obfuscated),\n    title: str(p.title),\n    email: str(p.email),\n    has_email: p.has_email === true || !!p.email,\n    linkedin_url: str(p.linkedin_url),\n    company: str(org.name),\n    website: str(org.website_url || org.primary_domain),\n    industry: str(org.industry),\n    employees: org.estimated_num_employees ?? null,\n    city: str(p.city), state: str(p.state), country: str(p.country),\n    apollo_id: str(p.id),\n    prefiltered: true // Apollo already filtered on size / location / seniority\n  };\n}\n\nfunction fromInbound(l) {\n  let first = str(l.first_name || l.firstName);\n  let last = str(l.last_name || l.lastName);\n  const full = str(l.full_name || l.name);\n  if (!first && full) { const parts = full.split(/\\s+/); first = parts.shift(); last = last || parts.join(' '); }\n  const emp = l.employees ?? l.company_size ?? l.employee_count;\n  return {\n    first_name: first, last_name: last,\n    title: str(l.title || l.job_title),\n    email: lc(l.email),\n    has_email: !!l.email,\n    linkedin_url: str(l.linkedin_url || l.linkedin),\n    company: str(l.company || l.company_name),\n    website: str(l.website || l.domain),\n    industry: str(l.industry),\n    employees: (emp === undefined || emp === null || emp === '') ? null : Number(String(emp).replace(/[^0-9.]/g, '')) || null,\n    city: str(l.city), state: str(l.state), country: str(l.country),\n    apollo_id: '',\n    prefiltered: false\n  };\n}\n\nconst raw = ctx.mode === 'search'\n  ? (($input.first().json.people) || []).map(fromApollo)\n  : (ctx.leads || []).map(fromInbound);\n\nconst seen = new Set();\nconst leads = [];\nlet duplicates = 0;\n\nfor (const lead of raw) {\n  const emailDomain = lead.email.includes('@') ? lead.email.split('@')[1] : '';\n  const webDomain = lc(lead.website).replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0];\n  const domain = webDomain || (icp.freeEmailDomains.includes(emailDomain) ? '' : emailDomain);\n\n  const lead_key = lead.email\n    || (lead.linkedin_url && lc(lead.linkedin_url).replace(/\\/+$/, ''))\n    || (lead.apollo_id && `apollo:${lead.apollo_id}`)\n    || `${lc(lead.first_name)}|${lc(lead.last_name)}|${lc(lead.company)}`;\n  if (seen.has(lead_key)) { duplicates++; continue; }\n  seen.add(lead_key);\n\n  const title = lc(lead.title);\n  const reasons = [];\n  let score = 0;\n\n  if (has(icp.titleKeywords, title)) { score += 30; reasons.push('title fits ICP'); }\n  if (has(icp.seniorityKeywords, title)) { score += 20; reasons.push('decision-maker seniority'); }\n\n  const industry = lc(lead.industry);\n  if (industry && has(icp.industries, industry)) { score += 20; reasons.push('target industry'); }\n  else if (!industry && lead.prefiltered) { score += 10; reasons.push('industry unknown (search-filtered)'); }\n\n  const emp = Number(lead.employees);\n  if (Number.isFinite(emp) && emp > 0) {\n    if (emp >= icp.minEmployees && emp <= icp.maxEmployees) { score += 15; reasons.push('company size in range'); }\n  } else if (lead.prefiltered) { score += 15; reasons.push('size matched search filter'); }\n\n  const country = lc(lead.country);\n  if (country && icp.countries.includes(country)) { score += 10; reasons.push('target geography'); }\n  else if (!country && lead.prefiltered) { score += 5; }\n\n  const freeEmail = icp.freeEmailDomains.includes(emailDomain);\n  if (lead.email && !freeEmail) { score += 5; reasons.push('business email'); }\n  if (freeEmail) { score -= 10; reasons.push('personal email domain'); }\n  if (!lead.email && lead.has_email) { score += 5; reasons.push('email available via enrichment'); }\n  if (lead.linkedin_url) { score += 5; reasons.push('LinkedIn profile'); }\n\n  score = Math.max(0, Math.min(100, score));\n  const excluded = !!domain && icp.excludeDomains.some(d => domain === d || domain.endsWith('.' + d));\n  if (excluded) reasons.push('excluded domain');\n  const contactable = !!(lead.email || lead.linkedin_url || lead.has_email);\n  const qualified = !excluded && contactable && score >= ctx.minScore;\n  const grade = score >= 80 ? 'A' : score >= 60 ? 'B' : score >= 40 ? 'C' : 'D';\n\n  leads.push({\n    lead_key,\n    full_name: [lead.first_name, lead.last_name].filter(Boolean).join(' '),\n    first_name: lead.first_name,\n    last_name: lead.last_name,\n    title: lead.title,\n    company: lead.company,\n    domain,\n    email: lead.email,\n    linkedin_url: lead.linkedin_url,\n    industry: lead.industry,\n    employees: Number.isFinite(emp) && emp > 0 ? emp : '',\n    location: [lead.city, lead.state, lead.country].filter(Boolean).join(', '),\n    apollo_id: lead.apollo_id,\n    score,\n    grade,\n    qualified,\n    contactable,\n    excluded,\n    reasons: reasons.join('; '),\n    source: ctx.source,\n    campaign: ctx.campaign,\n    request_id: ctx.requestId,\n    found_at: ctx.receivedAt\n  });\n}\n\nleads.sort((a, b) => b.score - a.score);\nconst qualifiedCount = leads.filter(l => l.qualified).length;\n\nreturn [{\n  json: {\n    requestId: ctx.requestId,\n    mode: ctx.mode,\n    summary: {\n      received: raw.length,\n      unique: leads.length,\n      duplicatesRemoved: duplicates,\n      qualified: qualifiedCount,\n      rejected: leads.length - qualifiedCount,\n      minScore: ctx.minScore\n    },\n    leads\n  }\n}];\n"
+      },
+      "onError": "continueErrorOutput",
+      "id": "f6fdca8f-1949-4dca-8f69-9d06391d8e49"
+    },
+    {
+      "name": "Respond 500 Internal Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 500,
+        "responseBody": "={{ JSON.stringify({ error: 'internal_error', message: 'Lead scoring failed. The team has been notified.', requestId: $('Validate & Normalize').first().json.requestId }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "4e307ec1-7e46-4315-bde4-f8e530d5a1f5"
+    },
+    {
+      "name": "Respond 200 Results",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1320,
+        40
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseCode": 200,
+        "responseBody": "={{ JSON.stringify({ status: 'ok', requestId: $json.requestId, mode: $json.mode, summary: $json.summary, topLeads: $json.leads.filter(l => l.qualified).slice(0, 10).map(l => ({ name: l.full_name, title: l.title, company: l.company, score: l.score, grade: l.grade })) }) }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              }
+            ]
+          }
+        }
+      },
+      "id": "7310e5bc-6af2-4013-aa57-fee5c00ca53c"
+    },
+    {
+      "name": "Split Leads",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        220
+      ],
+      "parameters": {
+        "fieldToSplitOut": "leads",
+        "options": {}
+      },
+      "id": "6c7c2106-dc0a-4a80-b37d-5e14396d1f60"
+    },
+    {
+      "name": "Keep Qualified Leads",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4ec374a7-e91f-49ce-962a-3710d4c86b57",
+              "leftValue": "={{ $json.qualified }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "9a0b4aa2-5b4a-4b6f-ba6a-c6568a51fe97",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": "={{ $('Validate & Normalize').first().json.minScore }}",
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            },
+            {
+              "id": "7bc1f008-8a21-4592-b1cc-45307ea19cbd",
+              "leftValue": "={{ $json.excluded }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "308a9fc2-8d39-43c8-9e3b-ec1c94cc1c70"
+    },
+    {
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1760,
+        220
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Qualified Leads"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "lead_key"
+          ],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_ME",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "110a2a3e-1700-4374-bccf-927e56d394ed"
+    },
+    {
+      "name": "Bundle for Alerts",
+      "type": "n8n-nodes-base.aggregate",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        220
+      ],
+      "parameters": {
+        "aggregate": "aggregateAllItemData",
+        "destinationFieldName": "leads",
+        "options": {}
+      },
+      "id": "f46d5ee5-ed2d-4936-b30a-78e7602df531"
+    },
+    {
+      "name": "Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        120
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "name",
+          "value": "#leads"
+        },
+        "text": "={{ `*${$json.leads.length} new qualified lead(s)* from ${$('Validate & Normalize').first().json.source} (request ${$('Validate & Normalize').first().json.requestId})\\n` + $json.leads.slice(0, 15).map(l => `- *${l.full_name || 'Unknown'}*, ${l.title || 'n/a'} at ${l.company || 'n/a'} | score ${l.score} (${l.grade})${l.email ? ' | ' + l.email : ''}`).join('\\n') + ($json.leads.length > 15 ? `\\n...and ${$json.leads.length - 15} more in the sheet.` : '') }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "REPLACE_ME",
+          "name": "Slack account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "0045ccdf-8ccd-41aa-9f66-b09fb58e4949"
+    },
+    {
+      "name": "Email Digest",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        320
+      ],
+      "parameters": {
+        "sendTo": "gwesson76@gmail.com",
+        "subject": "={{ `Customer Finder: ${$json.leads.length} new qualified lead(s)` }}",
+        "emailType": "html",
+        "message": "={{ '<h3>New qualified leads</h3><table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px\"><tr style=\"background:#f0f0f0\"><th>Name</th><th>Title</th><th>Company</th><th>Score</th><th>Email / LinkedIn</th><th>Why</th></tr>' + $json.leads.map(l => { const e = v => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\\x22/g, '&quot;').replace(/'/g, '&#39;'); return `<tr><td>${e(l.full_name)}</td><td>${e(l.title)}</td><td>${e(l.company)}</td><td>${e(l.score)} (${e(l.grade)})</td><td>${e(l.email || l.linkedin_url || 'enrich via Apollo')}</td><td>${e(l.reasons)}</td></tr>`; }).join('') + '</table>' }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_ME",
+          "name": "Gmail account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "id": "a9fbf97d-f8fc-435e-a1ec-f6fba59e1fa7"
+    },
+    {
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        -140
+      ],
+      "parameters": {
+        "width": 640,
+        "height": 260,
+        "content": "## Customer Finder\nPOST /webhook/customer-finder with header auth.\n\n- `{\"search\": {...}}` finds prospects in Apollo (People API Search, 0 credits).\n- `{\"leads\": [...]}` qualifies inbound leads (forms, CSV, CRM).\n\nLeads are scored 0-100 against the ICP, de-duplicated, filtered by `minScore` (default 60), upserted to Google Sheets on `lead_key`, then sent to Slack and email. The caller gets a JSON summary right away.\n\nSet the Error Workflow in Workflow Settings to **Customer Finder - Error Alerts**."
+      },
+      "id": "49760dd5-e399-4ca9-90aa-12d42ecfe655"
+    }
+  ],
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [
+          {
+            "node": "Valid Request?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Request?": {
+      "main": [
+        [
+          {
+            "node": "Search Mode?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Bad Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Mode?": {
+      "main": [
+        [
+          {
+            "node": "Apollo People Search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Score & Qualify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo People Search": {
+      "main": [
+        [
+          {
+            "node": "Score & Qualify",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 502 Upstream Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score & Qualify": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Results",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Split Leads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500 Internal Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Leads": {
+      "main": [
+        [
+          {
+            "node": "Keep Qualified Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Qualified Leads": {
+      "main": [
+        [
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Bundle for Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bundle for Alerts": {
+      "main": [
+        [
+          {
+            "node": "Slack Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "active": false
+}
